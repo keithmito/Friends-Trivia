@@ -1,12 +1,27 @@
 {
   "functions": {
-    "api/generate.js": { "maxDuration": 60 },
-    "api/questions.js": { "maxDuration": 30 }
+    "api/generate.js": {
+      "maxDuration": 60
+    },
+    "api/questions.js": {
+      "maxDuration": 30
+    }
   },
   "headers": [
     {
       "source": "/fonts/(.*)",
-      "headers": [{ "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }]
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=31536000, immutable"
+        }
+      ]
+    }
+  ],
+  "crons": [
+    {
+      "path": "/api/keepalive",
+      "schedule": "17 6 * * *"
     }
   ]
 }

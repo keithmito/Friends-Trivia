@@ -49,6 +49,8 @@ The host's phone runs the game: it keeps the questions and the scores, and tells
 
 Without these two steps the game still works, but there are no usage limits and no season leaderboard.
 
+**Stays awake by itself:** free Supabase projects pause after about a week without use, which breaks rooms and the leaderboard. A daily Vercel cron job (`api/keepalive.js`, set in `vercel.json`) does one tiny database read so that never happens. If the project did pause, open it on supabase.com and press **Restore**. Optional: add a `CRON_SECRET` variable in Vercel so only the cron job can call it.
+
 ### 4. Vercel (hosting)
 1. At [vercel.com](https://vercel.com), choose **Add New → Project** and import this GitHub repo. Leave the framework preset as **Other**, with no build command.
 2. Before deploying, add these **Environment Variables**:
