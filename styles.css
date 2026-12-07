@@ -217,9 +217,9 @@ input:disabled, textarea:disabled { opacity: 0.5; }
 .board { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .board-row {
   display: grid; grid-template-columns: 2rem 1fr auto auto; gap: 10px; align-items: center;
-  background: var(--ink-2); border-radius: var(--radius-sm); padding: 10px 14px;
+  background: var(--ink-2); border: 2px solid transparent; border-radius: var(--radius-sm); padding: 8px 12px;
 }
-.board-row.is-me { box-shadow: inset 0 0 0 1.5px var(--sun); }
+.board-row.is-me { border-color: var(--sun); }
 .rank { font-weight: 800; color: var(--muted); }
 .board-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gain { color: var(--mint); font-size: 0.9rem; font-weight: 700; }
@@ -336,7 +336,7 @@ input:disabled, textarea:disabled { opacity: 0.5; }
 .badge { display: flex; align-items: center; gap: 12px; background: var(--ink-2); border-radius: var(--radius-sm); padding: 10px 14px; animation: pop 0.4s ease-out both; }
 .badge:nth-child(2) { animation-delay: 0.15s; }
 .badge:nth-child(3) { animation-delay: 0.3s; }
-.badge.is-me { box-shadow: inset 0 0 0 2px var(--sun); }
+.badge.is-me { outline: 2px solid var(--sun); outline-offset: -2px; }
 .badge-icon { font-size: 1.8rem; line-height: 1; }
 .badge-text { display: grid; gap: 1px; min-width: 0; }
 .badge-why { font-size: 0.85rem; color: var(--muted); }
