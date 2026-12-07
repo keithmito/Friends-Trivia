@@ -1219,6 +1219,8 @@ function markAnswers() {
 function pickAnswer(choice) {
   if (!view || view.phase !== 'question' || myAnswer) return;
   myAnswer = { qIndex: view.qIndex, choice };
+  // The tapped button is about to be disabled; let go of it so the browser doesn't park a cursor in the page.
+  document.activeElement?.blur?.();
   sfx.lockIn();
   navigator.vibrate?.(25);
   markAnswers();
