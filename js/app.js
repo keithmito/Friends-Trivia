@@ -1,10 +1,12 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
-import { makeCode, cleanCode, scoreAnswer, rankPlayers } from './game.js';
+import { makeCode, cleanCode, scoreAnswer, rankPlayers, computeBadges, placeOf } from './game.js';
+import { flagQuestions, mixInPictures, flagUrl } from './flags.js';
 import { sfx, unlockAudio, isMuted, setMuted } from './sound.js';
 
 // ---------- constants ----------
 const CATEGORIES = [
   { id: '', name: 'Surprise mix' },
+  { id: 'flags', name: 'Flags of the world' },
   { id: '9', name: 'General knowledge' },
   { id: '22', name: 'Geography' },
   { id: '23', name: 'History' },
@@ -30,6 +32,8 @@ const TOPIC_IDEAS = [
   'Famous inventions',
 ];
 const SHAPES = ['▲', '●', '■', '◆'];
+const REACTIONS = ['😂', '🔥', '😱', '👏', '🐐', '💀'];
+const REACT_GAP_MS = 350;       // one reaction per person this often, so nobody can flood the screen
 const REVEAL_MS = 5000;
 const BOARD_MS = 4500;
 const JOIN_TIMEOUT_MS = 8000;
@@ -135,6 +139,9 @@ let viewingSeason = false;
 let seasonPeriod = 'month';
 let wakeLock = null;
 let lastRendered = '';  // last snapshot drawn, so identical heartbeats don't redraw the screen
+let lastReactSent = 0;
+const lastReactFrom = {};
+let installPrompt = null;
 
 // ---------- boot ----------
 init();
@@ -146,8 +153,10 @@ async function init() {
 
   buildCategoryGrid();
   buildTopicIdeas();
+  buildReactBar();
   wireEvents();
   updateMuteButton();
+  setupInstall();
 
   try {
     cfg = await (await fetch('/api/config')).json();
@@ -170,6 +179,7 @@ async function init() {
   $('#ai-off').hidden = cfg.aiEnabled;
   $('#custom-topic').disabled = !cfg.aiEnabled;
   $$('.btn-season').forEach((b) => (b.hidden = !cfg.leaderboardEnabled));
+  if (cfg.leaderboardEnabled) showChampion();
 
   if (roomParam) {
     // A host who refreshed picks up where they left off.
@@ -229,6 +239,9 @@ function wireEvents() {
   $('#btn-host-next').addEventListener('click', hostSkip);
   $('#btn-host-next-2').addEventListener('click', hostSkip);
   $('#btn-again').addEventListener('click', playAgain);
+  $('#btn-rematch').addEventListener('click', rematch);
+  $('#set-pictures').addEventListener('change', (e) => updateSetting({ pictures: e.target.checked }));
+  $('#champion').addEventListener('click', () => openSeason('month'));
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && roomCode) {
       keepAwake();
@@ -285,7 +298,7 @@ async function createRoom() {
     epoch: 1,
     ticket: null,
     phase: 'lobby',
-    settings: { source: 'category', category: '9', categoryName: 'General knowledge', topic: '', amount: 10, time: 20, difficulty: 'mixed' },
+    settings: { source: 'category', category: '9', categoryName: 'General knowledge', topic: '', amount: 10, time: 20, difficulty: 'mixed', pictures: false },
     players: { [me.id]: { name: me.name, score: 0, streak: 0, gain: 0 } },
     topics: {},
     online: [me.id],
@@ -298,6 +311,10 @@ async function createRoom() {
     loadingText: '',
     gameId: '',
     seasonNote: '',
+    badges: [],
+    kicked: [],
+    recent: [],
+    recentFlags: [],
   };
   connect(code);
   getTicket(code).catch(() => {});
@@ -369,6 +386,10 @@ function connect(code) {
   channel.on('broadcast', { event: 'topic' }, ({ payload }) => {
     if (isHost && payload) hostSetTopic(payload.id, payload.topic);
   });
+  channel.on('broadcast', { event: 'react' }, ({ payload }) => onReact(payload));
+  channel.on('broadcast', { event: 'kick' }, ({ payload }) => {
+    if (!isHost && payload?.id === me.id) kickedOut();
+  });
   channel.on('broadcast', { event: 'hello' }, () => {
     if (isHost) hostBroadcast();
   });
@@ -421,6 +442,7 @@ function leaveRoom() {
   $('#host-gone').hidden = true;
   history.replaceState(null, '', '/');
   show('home');
+  updateReactBar();
 }
 
 function onlineIds() {
@@ -434,10 +456,11 @@ function onPresence() {
   if (online.length > lastOnlineCount && lastOnlineCount > 0 && (view?.phase === 'lobby')) sfx.join();
   lastOnlineCount = online.length;
   if (isHost) {
-    host.online = online.map((p) => p.id);
+    const kicked = host.kicked || [];
+    host.online = online.map((p) => p.id).filter((id) => !kicked.includes(id));
     if (!host.online.includes(me.id)) host.online.push(me.id);
     for (const p of online) {
-      if (p.id === me.id) continue;
+      if (p.id === me.id || kicked.includes(p.id)) continue;
       const name = String(p.name || 'Player').slice(0, 16);
       if (!host.players[p.id]) host.players[p.id] = { name, score: 0, streak: 0, gain: 0 };
       else host.players[p.id].name = name;
@@ -480,7 +503,7 @@ function checkHost() {
   if (Date.now() - missingSince < (present ? 2000 : HOST_GONE_GRACE_MS)) return;
   $('#host-gone').hidden = false;
   // Everyone runs the same rule, so they agree on who takes over: lowest player id still here.
-  const candidates = online.filter((id) => id !== view.hostId).sort();
+  const candidates = online.filter((id) => id !== view.hostId && !(view.kicked || []).includes(id)).sort();
   if (candidates[0] === me.id) takeOver();
 }
 
@@ -493,6 +516,7 @@ function hostFromSnapshot(s) {
     settings: s.settings, players, topics: {}, online: [],
     questions: [], qIndex: -1, qStartedAt: 0, answers: {}, reveal: null,
     phaseEndsAt: 0, loadingText: '', gameId: s.gameId || '', seasonNote: s.seasonNote || '',
+    badges: s.badges || [], kicked: s.kicked || [], recent: [], recentFlags: [],
   };
 }
 
@@ -628,11 +652,15 @@ function hostSetTopic(id, topic) {
   hostBroadcast({ backup: false });
 }
 
+const flagsOnly = (s) => s.source === 'category' && s.category === 'flags';
+const mixesPictures = (s) => Boolean(s.pictures) && !flagsOnly(s);
+
 function settingsLabel(s, topicCount = 0) {
   let what = s.categoryName;
   if (s.source === 'custom') what = s.topic.trim() ? `“${s.topic.trim()}”` : 'a custom topic';
   if (s.source === 'everyone') what = `everyone's topics (${topicCount} in so far)`;
-  return `${what} · ${s.amount} questions · ${s.time}s each · ${s.difficulty}`;
+  const pics = mixesPictures(s) ? ' · with flag pictures' : '';
+  return `${what} · ${s.amount} questions · ${s.time}s each · ${s.difficulty}${pics}`;
 }
 
 // ---------- host: game flow ----------
@@ -669,7 +697,7 @@ function snapshot() {
     players,
     qIndex: host.qIndex,
     total: host.questions.length,
-    question: showQ ? { text: q.text, options: q.options, category: q.category } : null,
+    question: showQ ? { text: q.text, options: q.options, category: q.category, flag: q.flag, optionFlags: q.optionFlags } : null,
     durationMs,
     remainingMs: host.phase === 'question'
       ? Math.max(0, host.qStartedAt + durationMs - now)
@@ -680,6 +708,8 @@ function snapshot() {
     loadingText: host.loadingText,
     gameId: host.gameId,
     seasonNote: host.seasonNote,
+    badges: host.phase === 'final' ? host.badges || [] : [],
+    kicked: host.kicked || [],
   };
 }
 
@@ -724,8 +754,9 @@ async function startGame() {
     const questions = await fetchQuestions(s);
     if (!isHost || !host) return;
     for (const [id, p] of Object.entries(host.players)) {
-      Object.assign(p, { score: 0, streak: 0, gain: 0, played: host.online.includes(id) });
+      Object.assign(p, { score: 0, streak: 0, gain: 0, played: host.online.includes(id), correct: 0, fastestMs: null, worstPlace: 0 });
     }
+    host.badges = [];
     host.questions = questions;
     host.qIndex = -1;
     host.gameId = newId();
@@ -739,7 +770,18 @@ async function startGame() {
   }
 }
 
+// Flag questions avoid the countries from the last game, so a rematch feels fresh.
+function flags(amount, s) {
+  return flagQuestions(amount, { difficulty: s.difficulty, avoid: host.recentFlags || [] });
+}
+
 async function fetchQuestions(s) {
+  if (flagsOnly(s)) return flags(s.amount, s);
+  const questions = await fetchTextQuestions(s);
+  return mixesPictures(s) ? mixInPictures(questions, flags(s.amount, s)) : questions;
+}
+
+async function fetchTextQuestions(s) {
   if (s.source === 'custom') return generate([s.topic.trim()], s);
   if (s.source === 'everyone') {
     const picks = activeTopics();
@@ -768,7 +810,8 @@ async function generate(topics, s) {
   const r = await fetch('/api/generate', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ topics, amount: s.amount, difficulty: s.difficulty, ticket }),
+    // `avoid` lists the last game's questions so a rematch gets new ones.
+    body: JSON.stringify({ topics, amount: s.amount, difficulty: s.difficulty, ticket, avoid: host.recent || [] }),
   });
   const data = await r.json().catch(() => ({}));
   if (!r.ok || !data.questions?.length) throw new Error(data.error || 'Couldn\'t write questions for that topic. Try rewording it.');
@@ -822,7 +865,17 @@ function endQuestion() {
     p.score += r.points;
     p.streak = r.streak;
     p.gain = r.points;
+    if (correct) {
+      p.correct = (p.correct || 0) + 1;
+      if (p.fastestMs == null || a.elapsed < p.fastestMs) p.fastestMs = a.elapsed;
+    }
     results[id] = { choice: a ? a.choice : null, correct, gained: r.points, streak: r.streak, bonus: r.bonus };
+  }
+  // For the Comeback king badge: remember each player's lowest place from question 2 onwards.
+  if (host.qIndex >= 1) {
+    const inGame = Object.values(host.players).filter((p) => p.played);
+    const scores = inGame.map((p) => p.score);
+    for (const p of inGame) p.worstPlace = Math.max(p.worstPlace || 0, placeOf(p.score, scores));
   }
   host.reveal = { answer: q.answer, counts, results, fact: q.fact || '' };
   host.phase = 'reveal';
@@ -847,6 +900,9 @@ function afterReveal() {
 function finishGame() {
   host.phase = 'final';
   host.seasonNote = '';
+  host.badges = computeBadges(host.players, host.questions.length);
+  host.recent = host.questions.filter((q) => !q.code).map((q) => q.text).slice(0, 25);
+  host.recentFlags = host.questions.filter((q) => q.code).map((q) => q.code);
   hostBroadcast();
   saveSeason().catch(() => {});
 }
@@ -894,6 +950,31 @@ function playAgain() {
   hostBroadcast();
 }
 
+// Same settings, straight into a new game.
+function rematch() {
+  if (!isHost || !host) return;
+  clearTimeout(hostTimer);
+  host.reveal = null;
+  host.answers = {};
+  startGame();
+}
+
+// Host removes a player. They are sent home and can't come back with the same id.
+function hostKick(id) {
+  if (!isHost || !host || id === me.id || !host.players[id]) return;
+  host.kicked = [...(host.kicked || []).filter((k) => k !== id), id].slice(-50);
+  delete host.players[id];
+  delete host.topics[id];
+  host.online = host.online.filter((k) => k !== id);
+  channel?.send({ type: 'broadcast', event: 'kick', payload: { id } });
+  hostBroadcast();
+}
+
+function kickedOut() {
+  leaveRoom();
+  toast('The host removed you from the room.', 6000);
+}
+
 function resumeHostTimers() {
   const now = Date.now();
   if (host.phase === 'loading') { host.phase = 'lobby'; return; }
@@ -905,6 +986,10 @@ function resumeHostTimers() {
 // ---------- everyone: rendering ----------
 function applySnapshot(s) {
   if (!s || s.code !== roomCode) return;
+  if (!isHost && s.kicked?.includes(me.id)) {
+    kickedOut();
+    return;
+  }
   const first = !view;
   view = s;
   clearTimeout(joinTimer);
@@ -933,6 +1018,7 @@ function applySnapshot(s) {
     case 'board': renderBoard(s); break;
     case 'final': renderFinal(s); break;
   }
+  updateReactBar();
 }
 
 function renderPlayerList(list, players, { showPicked = false } = {}) {
@@ -945,8 +1031,31 @@ function renderPlayerList(list, players, { showPicked = false } = {}) {
     if (showPicked) li.append(el('span', p.picked ? 'tag tag-ok' : 'tag', p.picked ? 'topic in' : 'no topic yet'));
     if (p.id === view.hostId) li.append(el('span', 'tag', 'host'));
     if (p.id === me.id) li.append(el('span', 'tag tag-me', 'you'));
+    else if (isHost) li.append(kickButton(p));
     list.append(li);
   }
+}
+
+// Two taps to remove someone, so a stray tap can't kick a friend.
+function kickButton(p) {
+  const b = el('button', 'kick', '✕');
+  b.setAttribute('aria-label', `Remove ${p.name}`);
+  let armed = null;
+  b.addEventListener('click', () => {
+    if (armed) {
+      clearTimeout(armed);
+      hostKick(p.id);
+      return;
+    }
+    b.textContent = 'Remove?';
+    b.classList.add('armed');
+    armed = setTimeout(() => {
+      armed = null;
+      b.textContent = '✕';
+      b.classList.remove('armed');
+    }, 3000);
+  });
+  return b;
 }
 
 function initials(name) {
@@ -996,6 +1105,8 @@ function syncSettingsUI(st) {
   $('#set-amount').value = String(st.amount);
   $('#set-time').value = String(st.time);
   $('#set-difficulty').value = st.difficulty;
+  $('#set-pictures').checked = Boolean(st.pictures);
+  $('#pictures-row').hidden = flagsOnly(st);
 }
 
 function renderQuestion(s) {
@@ -1011,11 +1122,23 @@ function renderQuestion(s) {
     $('#q-counter').textContent = `Question ${s.qIndex + 1} of ${s.total}`;
     $('#q-category').textContent = q.category || '';
     $('#q-text').textContent = q.text;
+    const validFlag = (c) => typeof c === 'string' && /^[a-z]{2}$/.test(c);
+    $('#q-figure').hidden = !validFlag(q.flag);
+    if (validFlag(q.flag)) setFlag($('#q-img'), q.flag, 320);
+    const flagOptions = Array.isArray(q.optionFlags) && q.optionFlags.every(validFlag);
     const box = $('#answers');
     box.replaceChildren();
+    box.classList.toggle('answers-flags', flagOptions);
     q.options.forEach((opt, i) => {
       const b = el('button', `answer a${i}`);
-      b.append(el('span', 'shape', SHAPES[i]), el('span', 'answer-text', opt));
+      b.append(el('span', 'shape', SHAPES[i]));
+      if (flagOptions) {
+        const img = el('img', 'answer-flag');
+        img.alt = `Flag ${SHAPES[i]}`;
+        setFlag(img, q.optionFlags[i], 160);
+        b.append(img);
+      }
+      b.append(el('span', 'answer-text', opt));
       b.addEventListener('click', () => pickAnswer(i));
       box.append(b);
     });
@@ -1037,6 +1160,12 @@ function renderQuestion(s) {
   $('#btn-host-next').textContent = 'Show answer now';
 }
 
+function setFlag(img, code, width) {
+  img.src = flagUrl(code, width);
+  img.srcset = `${flagUrl(code, width * 2)} 2x`;
+  img.decoding = 'async';
+}
+
 function markAnswers() {
   $$('#answers .answer').forEach((b, i) => {
     b.disabled = Boolean(myAnswer) || view?.phase !== 'question';
@@ -1052,6 +1181,7 @@ function pickAnswer(choice) {
   navigator.vibrate?.(25);
   markAnswers();
   $('#q-status').textContent = 'Locked in. Waiting for the others…';
+  updateReactBar();
   if (isHost) hostHandleAnswer(me.id, view.qIndex, choice);
   else channel?.send({ type: 'broadcast', event: 'answer', payload: { id: me.id, qIndex: view.qIndex, choice } });
 }
@@ -1163,8 +1293,10 @@ function renderFinal(s) {
     li.append(el('span', 'rank', String(i + 4)), el('span', 'board-name', p.name), el('span', 'score', p.score.toLocaleString()));
     list.append(li);
   });
+  renderBadges(s);
   $('#season-note').textContent = s.seasonNote || '';
   $('#season-note').hidden = !s.seasonNote;
+  $('#btn-rematch').hidden = !isHost;
   $('#btn-again').hidden = !isHost;
   $('#final-wait').hidden = isHost;
 
@@ -1184,6 +1316,119 @@ function renderFinal(s) {
   show('final');
 }
 
+function renderBadges(s) {
+  const badges = s.badges || [];
+  $('#badges').hidden = !badges.length;
+  const list = $('#badge-list');
+  list.replaceChildren();
+  for (const b of badges) {
+    const who = s.players.find((p) => p.id === b.id)?.name || 'Someone';
+    const li = el('li', 'badge');
+    if (b.id === me.id) li.classList.add('is-me');
+    const text = el('span', 'badge-text');
+    text.append(el('strong', null, `${b.title} · ${who}`), el('span', 'badge-why', b.why));
+    li.append(el('span', 'badge-icon', b.icon), text);
+    list.append(li);
+  }
+}
+
+// ---------- reactions ----------
+function buildReactBar() {
+  const bar = $('#react-bar');
+  for (const e of REACTIONS) {
+    const b = el('button', 'react', e);
+    b.setAttribute('aria-label', `React ${e}`);
+    b.addEventListener('click', () => sendReaction(e));
+    bar.append(b);
+  }
+}
+
+// Reactions are for after you've answered: on the answer reveal, the scores and the final screen.
+function updateReactBar() {
+  const phase = view?.phase;
+  const on = Boolean(roomCode) && !viewingSeason
+    && (phase === 'reveal' || phase === 'board' || phase === 'final' || (phase === 'question' && Boolean(myAnswer)));
+  $('#react-bar').hidden = !on;
+  document.body.classList.toggle('reacting', on);
+}
+
+function sendReaction(e) {
+  const now = Date.now();
+  if (now - lastReactSent < REACT_GAP_MS || !channel) return;
+  lastReactSent = now;
+  floatReaction(e, me.name);
+  navigator.vibrate?.(10);
+  channel.send({ type: 'broadcast', event: 'react', payload: { id: me.id, e } });
+}
+
+function onReact(payload) {
+  if (!payload || !REACTIONS.includes(payload.e) || typeof payload.id !== 'string') return;
+  const now = Date.now();
+  if (now - (lastReactFrom[payload.id] || 0) < REACT_GAP_MS - 50) return;
+  lastReactFrom[payload.id] = now;
+  // The name comes from the game's own player list, not from the message.
+  const name = view?.players?.find((p) => p.id === payload.id)?.name;
+  if (name) floatReaction(payload.e, name);
+}
+
+function floatReaction(e, name) {
+  const layer = $('#floaters');
+  if (layer.childElementCount > 24) return;
+  const f = el('div', 'floater');
+  f.append(el('span', 'floater-emoji', e), el('span', 'floater-name', name));
+  f.style.left = `${8 + Math.random() * 84}%`;
+  f.style.setProperty('--drift', `${Math.round(Math.random() * 60 - 30)}px`);
+  layer.append(f);
+  setTimeout(() => f.remove(), 2800);
+}
+
+// ---------- last month's champion ----------
+async function showChampion() {
+  try {
+    const r = await fetch('/api/champion');
+    const data = await r.json();
+    const c = data.champion;
+    if (!r.ok || !c) return;
+    $('#champion-title').textContent = `${data.month} champion`;
+    $('#champion-name').textContent = c.name;
+    $('#champion-stats').textContent = `${c.wins} win${c.wins === 1 ? '' : 's'} in ${c.games} game${c.games === 1 ? '' : 's'}`;
+    $('#champion').hidden = false;
+  } catch { /* no banner, no problem */ }
+}
+
+// ---------- install as an app ----------
+function setupInstall() {
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  }
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  if (standalone) return;
+  const btn = $('#btn-install');
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  if (ios) btn.hidden = false;
+  addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    installPrompt = e;
+    btn.hidden = false;
+  });
+  addEventListener('appinstalled', () => {
+    btn.hidden = true;
+    toast('Installed. Open Friends Trivia from your home screen.');
+  });
+  btn.addEventListener('click', async () => {
+    if (installPrompt) {
+      installPrompt.prompt();
+      const choice = await installPrompt.userChoice.catch(() => null);
+      installPrompt = null;
+      if (choice?.outcome === 'accepted') btn.hidden = true;
+    } else if (ios) {
+      toast('In Safari, tap the Share button, then "Add to Home Screen".', 8000);
+    } else {
+      toast('Open your browser menu (⋮) and choose "Install app" or "Add to Home screen".', 8000);
+    }
+  });
+}
+
 // ---------- season leaderboard ----------
 async function openSeason(period = seasonPeriod) {
   seasonPeriod = period;
@@ -1196,6 +1441,7 @@ async function openSeason(period = seasonPeriod) {
   empty.hidden = false;
   empty.textContent = 'Loading…';
   show('season');
+  updateReactBar();
   try {
     const r = await fetch(`/api/leaderboard?period=${period}`);
     const data = await r.json();
@@ -1225,6 +1471,7 @@ function closeSeason() {
   lastRendered = '';
   if (view && roomCode) applySnapshot(view);
   else show('home');
+  updateReactBar();
 }
 
 async function copyLink() {

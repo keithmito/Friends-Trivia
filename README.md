@@ -12,6 +12,12 @@ Live trivia for you and your friends, played on your own phones.
 - **Never freezes:** phones stay awake during a game. If the host drops out or their phone locks, another player takes over within about 10 seconds. If the host taps Leave, it happens instantly.
 - **Rejoin:** if someone's network drops or they close the tab, opening the link again puts them straight back in with their score.
 - **Protected AI quota:** see "How the Gemini quota is protected" below.
+- **Picture questions:** a "Flags of the world" category, or tick "Add picture questions" to mix a few flags into any game. Some show a flag and ask whose it is; others name a country and show four flags. Flag images come from [flagcdn.com](https://flagcdn.com).
+- **Reactions:** once you've answered, tap 😂🔥😱👏🐐💀 and it floats up on everyone's screen with your name.
+- **Badges** on the final screen: ⚡ Speed demon (fastest right answer), 👑 Comeback king (biggest climb up the table), 💯 Perfect game (every answer right).
+- **Monthly champion:** last month's winner gets a 🐐 banner on the home screen.
+- **Install as an app:** tap "Install the app on this phone" (or Share → Add to Home Screen on iPhone) and it opens full screen like a real app.
+- **Rematch and remove:** the host can start a rematch with the same settings (custom topics get new questions, not repeats) and remove a player from the lobby with two taps.
 
 ## How it works
 
@@ -23,7 +29,9 @@ Live trivia for you and your friends, played on your own phones.
 | `api/questions.js` | Gets preset-category questions from [Open Trivia DB](https://opentdb.com) (free, no key) |
 | `api/generate.js` | Writes custom-topic questions with Google Gemini (key stays on the server) |
 | `api/room.js` | Gives each new room a signed ticket |
-| `api/results.js`, `api/leaderboard.js` | Save finished games and read the season table |
+| `api/results.js`, `api/leaderboard.js`, `api/champion.js` | Save finished games, read the season table, and find last month's champion |
+| `js/flags.js` | Flag picture questions |
+| `manifest.webmanifest`, `sw.js`, `icons/` | Let the game install as a phone app |
 | `supabase/setup.sql` | One-time database setup for limits, the question cache and the leaderboard |
 | Supabase Realtime | Connects everyone's phones in a room |
 

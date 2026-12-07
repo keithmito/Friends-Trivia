@@ -66,3 +66,51 @@ export function buildQuestion({ question, correct, wrong, category = '', fact = 
     fact: String(fact || '').trim().slice(0, 240),
   };
 }
+
+// Rank where tied scores share a place (1 + number of players strictly ahead).
+export function placeOf(score, scores) {
+  return 1 + scores.filter((s) => s > score).length;
+}
+
+function ordinal(n) {
+  const teen = n % 100 >= 11 && n % 100 <= 13;
+  return `${n}${teen ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th'}`;
+}
+
+// End-of-game badges. `players` is { id: { name, score, played, correct, fastestMs, worstPlace } }.
+export function computeBadges(players, totalQuestions) {
+  const list = rankPlayers(players).filter((p) => p.played);
+  const scores = list.map((p) => p.score);
+  const badges = [];
+
+  const fastest = list
+    .filter((p) => Number.isFinite(p.fastestMs))
+    .sort((a, b) => a.fastestMs - b.fastestMs)[0];
+  if (fastest) {
+    badges.push({ id: fastest.id, icon: '⚡', title: 'Speed demon', why: `Fastest right answer: ${(fastest.fastestMs / 1000).toFixed(1)}s` });
+  }
+
+  if (list.length >= 2) {
+    let best = null;
+    for (const p of list) {
+      const place = placeOf(p.score, scores);
+      const worst = p.worstPlace || place;
+      const climb = worst - place;
+      if (climb >= 2 || (place === 1 && climb >= 1)) {
+        if (!best || climb > best.climb) best = { p, place, worst, climb };
+      }
+    }
+    if (best) {
+      badges.push({ id: best.p.id, icon: '👑', title: 'Comeback king', why: `Climbed from ${ordinal(best.worst)} to ${ordinal(best.place)}` });
+    }
+  }
+
+  if (totalQuestions > 0) {
+    for (const p of list) {
+      if ((p.correct || 0) >= totalQuestions) {
+        badges.push({ id: p.id, icon: '💯', title: 'Perfect game', why: `All ${totalQuestions} right` });
+      }
+    }
+  }
+  return badges;
+}
