@@ -1,7 +1,7 @@
 // Lets the game install as an app. Always tries the network first, so friends
 // never get stuck on an old version; the saved copy is only used when offline.
-const CACHE = 'friends-trivia-v2';
-const SHELL = ['/', '/styles.css', '/js/app.js', '/js/game.js', '/js/sound.js', '/js/flags.js',
+const CACHE = 'friends-trivia-v3';
+const SHELL = ['/', '/styles.css', '/js/app.js', '/js/game.js', '/js/sound.js', '/js/flags.js', '/js/confetti.js',
   '/fonts/bricolage-latin.woff2', '/manifest.webmanifest', '/icons/icon-192.png'];
 
 self.addEventListener('install', (e) => {

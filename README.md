@@ -17,6 +17,8 @@ Live trivia for you and your friends, played on your own phones.
 - **Badges** on the final screen: ⚡ Speed demon (fastest right answer), 👑 Comeback king (biggest climb up the table), 💯 Perfect game (every answer right).
 - **Monthly champion:** last month's winner gets a 🐐 banner on the home screen.
 - **Install as an app:** tap "Install the app on this phone" (or Share → Add to Home Screen on iPhone) and it opens full screen like a real app.
+- **Quick to join:** opening a WhatsApp invite shows just your name and one big "Join room ABCD" button. New rooms start with the host's last settings.
+- **Feels alive:** the screen edge glows red in the last 3 seconds, your locked-in answer pulses, scores count up and players slide into their new places, and the winner gets confetti (with an extra gold burst for a perfect game).
 - **Rematch and remove:** the host can start a rematch with the same settings (custom topics get new questions, not repeats) and remove a player from the lobby with two taps.
 
 ## How it works

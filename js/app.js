@@ -1,6 +1,7 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 import { makeCode, cleanCode, scoreAnswer, rankPlayers, computeBadges, placeOf } from './game.js';
 import { flagQuestions, mixInPictures, flagUrl } from './flags.js';
+import { confetti } from './confetti.js';
 import { sfx, unlockAudio, isMuted, setMuted } from './sound.js';
 
 // ---------- constants ----------
@@ -42,6 +43,8 @@ const HOST_STALE_MS = 8000;      // no word from the host for this long = host i
 const HOST_GONE_GRACE_MS = 5000; // host missing for this long = pick a new host
 const REJOIN_MS = 6 * 3600e3;    // how long a phone remembers which room it was in
 const DRUMROLL_MS = 2300;
+const GLOW_MS = 3000;            // the screen edge glows red for the last 3 seconds
+const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 // The address used in WhatsApp invites and copied links.
 const SITE_URL = 'https://mitofriends-trivia.vercel.app';
 // When testing on your own computer, share the local address instead.
@@ -142,12 +145,15 @@ let lastRendered = '';  // last snapshot drawn, so identical heartbeats don't re
 let lastReactSent = 0;
 const lastReactFrom = {};
 let installPrompt = null;
+let boardAnimatedFor = '';
 
 // ---------- boot ----------
 init();
 
 async function init() {
   $('#name').value = me.name;
+  // Returning players already know the game: skip the intro line.
+  $('#screen-home').classList.toggle('returning', Boolean(me.name));
   const roomParam = cleanCode(new URLSearchParams(location.search).get('room'));
   if (roomParam) $('#join-code').value = roomParam;
 
@@ -204,8 +210,18 @@ async function init() {
       joinRoom({ code: roomParam, auto: true });
       return;
     }
+    setInvite(roomParam);
   }
   show('home');
+}
+
+// Opened from an invite link: just a name box and one big "Join room ABCD" button.
+function setInvite(code) {
+  $('#screen-home').classList.toggle('inviting', Boolean(code));
+  if (!code) return;
+  $('#invite-code').textContent = code;
+  $('#btn-join-invite').textContent = `Join room ${code}`;
+  if (!me.name) $('#name').focus();
 }
 
 function wireEvents() {
@@ -216,6 +232,12 @@ function wireEvents() {
   });
   $('#btn-create').addEventListener('click', createRoom);
   $('#btn-join').addEventListener('click', () => joinRoom());
+  $('#btn-join-invite').addEventListener('click', () => joinRoom());
+  $('#btn-not-invite').addEventListener('click', () => {
+    setInvite(null);
+    $('#join-code').value = '';
+    history.replaceState(null, '', '/');
+  });
   $('#join-code').addEventListener('input', (e) => (e.target.value = cleanCode(e.target.value)));
   $('#join-code').addEventListener('keydown', (e) => e.key === 'Enter' && joinRoom());
   $('#name').addEventListener('keydown', (e) => e.key === 'Enter' && ($('#join-code').value ? joinRoom() : createRoom()));
@@ -298,7 +320,7 @@ async function createRoom() {
     epoch: 1,
     ticket: null,
     phase: 'lobby',
-    settings: { source: 'category', category: '9', categoryName: 'General knowledge', topic: '', amount: 15, time: 10, difficulty: 'mixed', pictures: false },
+    settings: lastSettings(),
     players: { [me.id]: { name: me.name, score: 0, streak: 0, gain: 0 } },
     topics: {},
     online: [me.id],
@@ -441,6 +463,8 @@ function leaveRoom() {
   store.del('ft-id', sessionStorage);
   $('#host-gone').hidden = true;
   history.replaceState(null, '', '/');
+  setInvite(null);
+  $('#screen-home').classList.toggle('returning', Boolean(me.name));
   show('home');
   updateReactBar();
 }
@@ -628,7 +652,26 @@ function setSource(source) {
 function updateSetting(patch, broadcast = true) {
   if (!isHost || !host) return;
   Object.assign(host.settings, patch);
+  store.set('ft-settings', JSON.stringify(host.settings));
   if (broadcast) hostBroadcast();
+}
+
+// A new room starts with the settings this host used last time.
+function lastSettings() {
+  const s = { source: 'category', category: '9', categoryName: 'General knowledge', topic: '', amount: 15, time: 10, difficulty: 'mixed', pictures: false };
+  try {
+    const saved = JSON.parse(store.get('ft-settings') || '{}');
+    const cat = CATEGORIES.find((c) => c.id === saved.category);
+    if (cat) Object.assign(s, { category: cat.id, categoryName: cat.name });
+    if ([5, 10, 15, 20].includes(saved.amount)) s.amount = saved.amount;
+    if ([5, 10, 15, 20, 30].includes(saved.time)) s.time = saved.time;
+    if (['mixed', 'easy', 'medium', 'hard'].includes(saved.difficulty)) s.difficulty = saved.difficulty;
+    s.pictures = saved.pictures === true;
+    // Custom topics need the AI, which might be switched off now.
+    if (cfg?.aiEnabled && ['custom', 'everyone'].includes(saved.source)) s.source = saved.source;
+    if (typeof saved.topic === 'string') s.topic = saved.topic.slice(0, 120);
+  } catch { /* first time: defaults */ }
+  return s;
 }
 
 function saveMyTopic() {
@@ -1180,6 +1223,7 @@ function pickAnswer(choice) {
   sfx.lockIn();
   navigator.vibrate?.(25);
   markAnswers();
+  setGlow(false);
   $('#q-status').textContent = 'Locked in. Waiting for the others…';
   updateReactBar();
   if (isHost) hostHandleAnswer(me.id, view.qIndex, choice);
@@ -1202,6 +1246,7 @@ function startTimer(durationMs) {
     const urgent = left < 5000;
     fill.classList.toggle('urgent', urgent);
     num.classList.toggle('urgent', urgent);
+    setGlow(left > 0 && left <= GLOW_MS && !myAnswer);
     if (left > 0) rafId = requestAnimationFrame(tick);
   };
   tick();
@@ -1209,6 +1254,12 @@ function startTimer(durationMs) {
 
 function stopTimer() {
   cancelAnimationFrame(rafId);
+  setGlow(false);
+}
+
+function setGlow(on) {
+  const g = $('#edge-glow');
+  if (g.classList.contains('on') !== on) g.classList.toggle('on', on);
 }
 
 function renderReveal(s) {
@@ -1261,17 +1312,54 @@ function renderBoard(s) {
   $('#board-round').textContent = `${s.qIndex + 1} of ${s.total}`;
   const list = $('#board-list');
   list.replaceChildren();
-  s.players.filter((p) => p.online || p.score > 0).forEach((p, i) => {
+  const players = s.players.filter((p) => p.online || p.score > 0);
+  // Where everyone stood before this question, so rows can slide to their new places.
+  const before = players.slice().sort((a, b) => (b.score - b.gain) - (a.score - a.gain) || a.name.localeCompare(b.name));
+  const rows = players.map((p, i) => {
     const li = el('li', 'board-row');
     if (p.id === me.id) li.classList.add('is-me');
     li.append(el('span', 'rank', String(i + 1)), el('span', 'board-name', p.name));
     if (p.gain) li.append(el('span', 'gain', `+${p.gain}`));
-    li.append(el('span', 'score', p.score.toLocaleString()));
+    const score = el('span', 'score', p.score.toLocaleString());
+    li.append(score);
     list.append(li);
+    return { li, score, p, moved: before.indexOf(p) - i };
   });
   $('#board-next').textContent = 'Next question coming up…';
   $('#btn-host-next-2').hidden = !isHost;
   show('board');
+
+  // Animate once per question (later heartbeats redraw the list without replaying it).
+  const key = `${s.gameId}:${s.qIndex}`;
+  if (boardAnimatedFor === key || reducedMotion()) return;
+  boardAnimatedFor = key;
+  const step = rows[1] ? rows[1].li.offsetTop - rows[0].li.offsetTop : 0;
+  for (const r of rows) {
+    if (r.moved && step) {
+      r.li.style.transform = `translateY(${r.moved * step}px)`;
+      r.li.style.transition = 'none';
+    }
+    if (r.p.gain) countUp(r.score, r.p.score - r.p.gain, r.p.score);
+  }
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    for (const r of rows) {
+      if (!r.moved) continue;
+      r.li.classList.add('moving');
+      r.li.style.transition = '';
+      r.li.style.transform = '';
+    }
+  }));
+}
+
+function countUp(node, from, to, ms = 900) {
+  const start = performance.now();
+  const frame = (now) => {
+    const k = Math.min(1, (now - start) / ms);
+    const eased = 1 - (1 - k) ** 3;
+    node.textContent = Math.round(from + (to - from) * eased).toLocaleString();
+    if (k < 1 && node.isConnected) requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
 }
 
 function renderFinal(s) {
@@ -1311,9 +1399,21 @@ function renderFinal(s) {
       $('#drumroll').hidden = true;
       $('#final-body').hidden = false;
       sfx.fanfare();
+      celebrate(s);
     }, DRUMROLL_MS);
   }
   show('final');
+}
+
+// Confetti for the winner's podium, and an extra gold burst for anyone with a perfect game.
+function celebrate(s) {
+  if (!s.players.length) return;
+  confetti();
+  const perfect = (s.badges || []).find((b) => b.title === 'Perfect game');
+  if (perfect) {
+    setTimeout(() => confetti({ from: 'center', count: 110, colors: ['#ffc83d', '#fff3c4', '#f4f2ff'] }), 900);
+    if (perfect.id === me.id) toast('Perfect game! Every answer right. 💯', 5000);
+  }
 }
 
 function renderBadges(s) {
