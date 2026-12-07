@@ -31,6 +31,9 @@ body {
   font-variation-settings: 'wdth' 100;
 }
 button, input, select, textarea { font: inherit; color: inherit; }
+/* No text cursor outside the typing boxes (e.g. when the browser's caret browsing, F7, is on). */
+body { caret-color: transparent; }
+input, textarea { caret-color: var(--sun); }
 [hidden] { display: none !important; }
 
 .app {
