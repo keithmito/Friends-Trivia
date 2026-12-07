@@ -191,21 +191,41 @@ input:disabled, textarea:disabled { opacity: 0.5; }
 .answer.dim { opacity: 0.35; transform: scale(0.94); transition: opacity 0.25s ease, transform 0.25s ease; }
 .revealed .answer.picked { animation: none; }
 .revealed .answer.dim { transform: none; }
-.answer .count {
-  min-width: 30px; height: 30px; border-radius: 999px; padding: 0 8px;
-  display: grid; place-items: center;
-  background: rgba(25, 27, 77, 0.85); color: var(--cloud); font-size: 0.9rem;
+.revealed .timer, .revealed .timer-num { display: none; }
+.revealed .answer.wrong { background: var(--ink-2); color: var(--muted); }
+.revealed .answer.correct { background: var(--mint); opacity: 1; outline: 4px solid var(--cloud); outline-offset: 3px; }
+.revealed .answer.mine-wrong { background: #4a2540; color: var(--cloud); outline: 4px solid var(--wrong); outline-offset: 3px; }
+.answer-side { display: flex; align-items: center; gap: 8px; flex: none; }
+.answer-tag { font-size: 0.82rem; font-weight: 800; border-radius: 999px; padding: 3px 10px; white-space: nowrap; }
+.tag-right { background: var(--ink); color: var(--mint); }
+.tag-wrong { background: var(--wrong); color: var(--ink); }
+.pickers { display: flex; }
+.picker {
+  width: 26px; height: 26px; border-radius: 50%; margin-left: -6px;
+  display: grid; place-items: center; font-size: 0.68rem; font-weight: 800;
+  background: var(--ink); color: var(--cloud); border: 2px solid rgba(244, 242, 255, 0.6);
 }
-.revealed .answer.wrong { opacity: 0.3; }
-.revealed .answer.correct { opacity: 1; outline: 4px solid var(--cloud); outline-offset: 3px; }
-.revealed .answer.correct .answer-text::after { content: ' ✓'; }
-.q-status { color: var(--muted); text-align: center; min-height: 1.5em; }
+.picker:first-child { margin-left: 0; }
+.picker-more { background: var(--ink-3); }
 
-.reveal-box { background: var(--ink-2); border-radius: var(--radius-lg); padding: 16px 18px; display: grid; gap: 6px; }
-.reveal-result { margin: 0; font-size: 1.4rem; font-weight: 800; }
-.reveal-result.is-right { color: var(--mint); }
-.reveal-result.is-wrong { color: var(--wrong); }
-.reveal-result.is-miss { color: var(--muted); }
+/* ---------- verdict, fact and progress after the reveal ---------- */
+.verdict {
+  display: flex; align-items: center; gap: 14px;
+  border-radius: var(--radius-lg); padding: 12px 16px; color: var(--ink);
+  animation: pop 0.35s cubic-bezier(.2,.9,.3,1.3) both;
+}
+.verdict.is-right { background: var(--mint); }
+.verdict.is-wrong { background: var(--wrong); }
+.verdict.is-miss { background: var(--ink-3); color: var(--cloud); }
+.verdict-icon { font-size: 1.9rem; font-weight: 800; line-height: 1; width: 1.2em; text-align: center; }
+.verdict-text { display: grid; gap: 1px; min-width: 0; }
+.verdict-text strong { font-size: 1.35rem; line-height: 1.15; }
+.verdict-sub { font-weight: 700; font-size: 1rem; overflow-wrap: anywhere; }
+.verdict-sub:empty { display: none; }
+.reveal-fact { margin: 0; color: var(--muted); font-size: 0.95rem; line-height: 1.4; }
+.reveal-progress { height: 4px; border-radius: 999px; background: var(--ink-2); overflow: hidden; }
+#reveal-progress-fill { height: 100%; background: var(--muted); transform: scaleX(0); transform-origin: left; }
+.q-status { color: var(--muted); text-align: center; min-height: 1.5em; }
 
 /* ---------- scoreboards ---------- */
 .board { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
@@ -321,7 +341,7 @@ input:disabled, textarea:disabled { opacity: 0.5; }
 .answer-flag { width: 100%; max-width: 150px; aspect-ratio: 3 / 2; object-fit: contain; border-radius: 4px; background: rgba(25, 27, 77, 0.15); }
 .answers-flags .answer-text { display: none; font-size: 0.92rem; }
 .revealed .answers-flags .answer-text { display: block; }
-.answers-flags .answer .count { position: absolute; top: 6px; right: 8px; }
+.answers-flags .answer-side { flex-wrap: wrap; justify-content: center; }
 
 /* ---------- badges ---------- */
 .badges { display: grid; gap: 10px; }

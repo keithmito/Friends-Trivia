@@ -1185,8 +1185,7 @@ function renderQuestion(s) {
       b.addEventListener('click', () => pickAnswer(i));
       box.append(b);
     });
-    $('#reveal-box').hidden = true;
-    $('#screen-question').classList.remove('revealed');
+    resetReveal();
     show('question');
   } else if (currentScreen !== 'question') {
     show('question');
@@ -1262,6 +1261,14 @@ function setGlow(on) {
   if (g.classList.contains('on') !== on) g.classList.toggle('on', on);
 }
 
+function resetReveal() {
+  $('#screen-question').classList.remove('revealed');
+  $('#verdict').hidden = true;
+  $('#reveal-fact').hidden = true;
+  $('#reveal-progress').hidden = true;
+  $('#q-status').hidden = false;
+}
+
 function renderReveal(s) {
   if (renderedQ !== s.qIndex) {
     // Joined mid-reveal: draw the question first.
@@ -1269,41 +1276,79 @@ function renderReveal(s) {
   }
   stopTimer();
   show('question');
-  $('#timer-fill').style.transform = 'scaleX(0)';
-  $('#timer-num').textContent = '0';
   const r = s.reveal;
+  const right = s.question?.options?.[r.answer] ?? '';
   $('#screen-question').classList.add('revealed');
+  $('#q-status').hidden = true;
+
+  // 1. The verdict, where the timer was.
+  const mine = r.results[me.id];
+  let kind = 'miss';
+  if (mine && mine.choice !== null) kind = mine.correct ? 'right' : 'wrong';
+  const verdict = $('#verdict');
+  verdict.className = `verdict is-${kind}`;
+  verdict.hidden = false;
+  $('#verdict-icon').textContent = { right: '✓', wrong: '✗', miss: '⏱' }[kind];
+  $('#verdict-main').textContent = {
+    right: `Correct! +${mine?.gained ?? 0}`,
+    wrong: 'Wrong.',
+    miss: 'Too slow.',
+  }[kind];
+  $('#verdict-sub').textContent = kind === 'right'
+    ? (mine.streak >= 2 ? `🔥 ${mine.streak} in a row` : '')
+    : `It was ${right}`;
+
+  // 2 + 3. Mark the right answer, your pick, and who chose what.
+  const pickers = [[], [], [], []];
+  for (const p of s.players) {
+    const c = r.results[p.id]?.choice;
+    if (Number.isInteger(c) && pickers[c]) pickers[c].push(p);
+  }
   $$('#answers .answer').forEach((b, i) => {
     b.disabled = true;
-    b.classList.toggle('correct', i === r.answer);
-    b.classList.toggle('wrong', i !== r.answer);
-    let c = b.querySelector('.count');
-    if (!c) { c = el('span', 'count'); b.append(c); }
-    c.textContent = String(r.counts[i]);
+    const isRight = i === r.answer;
+    const isMine = mine?.choice === i;
+    b.classList.toggle('correct', isRight);
+    b.classList.toggle('wrong', !isRight);
+    b.classList.toggle('mine-wrong', isMine && !isRight);
+    b.querySelector('.answer-side')?.remove();
+    const side = el('span', 'answer-side');
+    if (isRight) side.append(el('span', 'answer-tag tag-right', isMine ? '✓ You' : '✓ Correct'));
+    else if (isMine) side.append(el('span', 'answer-tag tag-wrong', '✗ You'));
+    const who = pickers[i].filter((p) => p.id !== me.id);
+    if (who.length) {
+      const dots = el('span', 'pickers');
+      dots.setAttribute('aria-label', `Picked by ${who.map((p) => p.name).join(', ')}`);
+      for (const p of who.slice(0, 4)) {
+        const d = el('span', 'picker', initials(p.name));
+        d.title = p.name;
+        dots.append(d);
+      }
+      if (who.length > 4) dots.append(el('span', 'picker picker-more', `+${who.length - 4}`));
+      side.append(dots);
+    }
+    b.append(side);
   });
-  const mine = r.results[me.id];
-  const res = $('#reveal-result');
-  res.className = 'reveal-result';
-  let sound = 'wrong';
-  if (!mine || mine.choice === null) {
-    res.textContent = 'Too slow — no answer this time.';
-    res.classList.add('is-miss');
-  } else if (mine.correct) {
-    res.textContent = `Correct! +${mine.gained}${mine.streak >= 2 ? ` · ${mine.streak} in a row` : ''}`;
-    res.classList.add('is-right');
-    sound = 'correct';
-  } else {
-    res.textContent = 'Not this time.';
-    res.classList.add('is-wrong');
-  }
+
   const key = `${s.gameId}:${s.qIndex}`;
   if (revealedFor !== key) {
     revealedFor = key;
-    sfx[sound]();
+    sfx[kind === 'right' ? 'correct' : 'wrong']();
+    // 5. A thin line that fills up until the scores appear.
+    const bar = $('#reveal-progress');
+    const fill = $('#reveal-progress-fill');
+    bar.hidden = false;
+    fill.style.transition = 'none';
+    fill.style.transform = 'scaleX(0)';
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      fill.style.transition = `transform ${Math.max(0, s.remainingMs)}ms linear`;
+      fill.style.transform = 'scaleX(1)';
+    }));
   }
-  $('#reveal-fact').textContent = r.fact || '';
-  $('#reveal-box').hidden = false;
-  $('#q-status').textContent = '';
+
+  // 4. Fun fact only when there is one.
+  $('#reveal-fact').textContent = r.fact ? `💡 ${r.fact}` : '';
+  $('#reveal-fact').hidden = !r.fact;
   $('#btn-host-next').hidden = !isHost;
   $('#btn-host-next').textContent = s.qIndex + 1 >= s.total ? 'See final scores' : 'Show scores';
 }
