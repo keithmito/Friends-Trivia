@@ -298,7 +298,7 @@ async function createRoom() {
     epoch: 1,
     ticket: null,
     phase: 'lobby',
-    settings: { source: 'category', category: '9', categoryName: 'General knowledge', topic: '', amount: 10, time: 20, difficulty: 'mixed', pictures: false },
+    settings: { source: 'category', category: '9', categoryName: 'General knowledge', topic: '', amount: 15, time: 10, difficulty: 'mixed', pictures: false },
     players: { [me.id]: { name: me.name, score: 0, streak: 0, gain: 0 } },
     topics: {},
     online: [me.id],
