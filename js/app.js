@@ -1195,9 +1195,8 @@ function renderQuestion(s) {
   if (fresh || Math.abs(target - deadline) > 500) deadline = target;
   startTimer(s.durationMs);
   markAnswers();
-  $('#q-status').textContent = myAnswer
-    ? `Locked in. ${s.answeredCount} of ${s.activeCount} answered.`
-    : `${s.answeredCount} of ${s.activeCount} answered`;
+  renderAnswered(s);
+  $('#q-status').textContent = myAnswer ? 'Locked in. Waiting for the others…' : '';
   $('#btn-host-next').hidden = !isHost;
   $('#btn-host-next').textContent = 'Show answer now';
 }
@@ -1206,6 +1205,21 @@ function setFlag(img, code, width) {
   img.src = flagUrl(code, width);
   img.srcset = `${flagUrl(code, width * 2)} 2x`;
   img.decoding = 'async';
+}
+
+// A name tag per player; it lights up with a ✓ once they've locked in.
+function renderAnswered(s) {
+  const row = $('#answered-row');
+  row.hidden = false;
+  const players = s.players.filter((p) => p.online);
+  const byId = new Map([...row.children].map((li) => [li.dataset.id, li]));
+  row.replaceChildren(...players.map((p) => {
+    const li = byId.get(p.id) || el('li', 'answered-tag');
+    li.dataset.id = p.id;
+    li.textContent = (p.id === me.id ? 'You' : p.name.split(' ')[0]).slice(0, 10);
+    li.classList.toggle('done', p.answered);
+    return li;
+  }));
 }
 
 function markAnswers() {
@@ -1268,6 +1282,7 @@ function resetReveal() {
   $('#verdict').hidden = true;
   $('#reveal-fact').hidden = true;
   $('#q-status').hidden = false;
+  $('#answered-row').hidden = false;
 }
 
 function renderReveal(s) {
@@ -1281,6 +1296,7 @@ function renderReveal(s) {
   const right = s.question?.options?.[r.answer] ?? '';
   $('#screen-question').classList.add('revealed');
   $('#q-status').hidden = true;
+  $('#answered-row').hidden = true;
 
   // How you did, in one line where the timer was.
   const mine = r.results[me.id];
