@@ -21,7 +21,7 @@
   "crons": [
     {
       "path": "/api/keepalive",
-      "schedule": "17 6 * * *"
+      "schedule": "29 6 * * *"
     }
   ]
 }
