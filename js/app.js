@@ -143,6 +143,7 @@ let seasonPeriod = 'month';
 let wakeLock = null;
 let lastRendered = '';  // last snapshot drawn, so identical heartbeats don't redraw the screen
 let lastReactSent = 0;
+let lastAnswerResend = 0;
 const lastReactFrom = {};
 let installPrompt = null;
 let boardAnimatedFor = '';
@@ -333,6 +334,7 @@ async function createRoom() {
     loadingText: '',
     gameId: '',
     seasonNote: '',
+    createdAt: Date.now(),
     badges: [],
     kicked: [],
     recent: [],
@@ -340,6 +342,28 @@ async function createRoom() {
   };
   connect(code);
   getTicket(code).catch(() => {});
+}
+
+// Which of two clashing rooms was made later (ties broken by host id).
+function isNewer(a, b) {
+  const ta = a.createdAt || 0;
+  const tb = b.createdAt || 0;
+  return ta !== tb ? ta > tb : String(a.hostId) > String(b.hostId);
+}
+
+// Someone else is already hosting this code: quietly start over with a fresh one.
+function moveToNewCode() {
+  const old = roomCode;
+  clearInterval(loopTimer);
+  channel.untrack().catch(() => {});
+  sb.removeChannel(channel);
+  channel = null;
+  forgetRoom(old);
+  store.del('ft-host', sessionStorage);
+  me.id = '';
+  view = null;
+  lastRendered = '';
+  createRoom();
 }
 
 // Asks the server for a signed ticket proving this room was made in the game.
@@ -373,6 +397,11 @@ function joinRoom({ code: given, auto = false } = {}) {
   if (code.length !== 4) {
     toast('Room codes are 4 letters. Ask your host for theirs.');
     $('#join-code').focus();
+    return;
+  }
+  const kickedAt = Number(store.get(`ft-kicked-${code}`) || 0);
+  if (Date.now() - kickedAt < REJOIN_MS) {
+    toast('The host removed you from this room.');
     return;
   }
   useIdFor(code);
@@ -448,7 +477,7 @@ function leaveRoom() {
   if (channel) {
     // Hand the game over instead of freezing everyone.
     if (isHost && host && host.online.some((id) => id !== me.id)) {
-      channel.send({ type: 'broadcast', event: 'backup', payload: clone(host) });
+      channel.send({ type: 'broadcast', event: 'backup', payload: backupCopy() });
       channel.send({ type: 'broadcast', event: 'leaving', payload: { id: me.id } });
     }
     channel.untrack().catch(() => {});
@@ -459,6 +488,8 @@ function leaveRoom() {
   letSleep();
   channel = null; roomCode = null; isHost = false; host = null; view = null; backup = null;
   myAnswer = null; renderedQ = -1; missingSince = 0; viewingSeason = false; lastRendered = '';
+  myTopic = '';
+  $('#my-topic-input').value = '';
   me.id = '';
   store.del('ft-id', sessionStorage);
   $('#host-gone').hidden = true;
@@ -527,7 +558,9 @@ function checkHost() {
   if (Date.now() - missingSince < (present ? 2000 : HOST_GONE_GRACE_MS)) return;
   $('#host-gone').hidden = false;
   // Everyone runs the same rule, so they agree on who takes over: lowest player id still here.
-  const candidates = online.filter((id) => id !== view.hostId && !(view.kicked || []).includes(id)).sort();
+  // Only players already in the game (not someone still on "Joining…").
+  const inGame = new Set(view.players.map((p) => p.id));
+  const candidates = online.filter((id) => id !== view.hostId && inGame.has(id) && !(view.kicked || []).includes(id)).sort();
   if (candidates[0] === me.id) takeOver();
 }
 
@@ -540,7 +573,7 @@ function hostFromSnapshot(s) {
     settings: s.settings, players, topics: {}, online: [],
     questions: [], qIndex: -1, qStartedAt: 0, answers: {}, reveal: null,
     phaseEndsAt: 0, loadingText: '', gameId: s.gameId || '', seasonNote: s.seasonNote || '',
-    badges: s.badges || [], kicked: s.kicked || [], recent: [], recentFlags: [],
+    badges: s.badges || [], kicked: s.kicked || [], recent: [], recentFlags: [], createdAt: s.createdAt || 0,
   };
 }
 
@@ -599,12 +632,19 @@ function onState(s) {
   if (!s || s.code !== roomCode) return;
   if (isHost) {
     if (s.hostId === me.id) return;
+    // Two different rooms rolled the same code (both still on their first host):
+    // the newer room moves to a fresh code, the older one carries on.
+    if (s.epoch === 1 && host.epoch === 1) {
+      if (isNewer(host, s)) moveToNewCode();
+      return;
+    }
     // Two hosts (e.g. the old one came back): the newer handover wins.
     if (s.epoch > host.epoch || (s.epoch === host.epoch && s.hostId < me.id)) stepDown(s);
     else hostBroadcast();
     return;
   }
   if (view && (s.epoch || 0) < (view.epoch || 0)) return; // an old host that just woke up
+  if (view && s.epoch === 1 && view.epoch === 1 && s.hostId !== view.hostId && isNewer(s, view)) return; // a clashing new room
   lastStateAt = Date.now();
   missingSince = 0;
   $('#host-gone').hidden = true;
@@ -753,7 +793,16 @@ function snapshot() {
     seasonNote: host.seasonNote,
     badges: host.phase === 'final' ? host.badges || [] : [],
     kicked: host.kicked || [],
+    createdAt: host.createdAt || 0,
   };
+}
+
+// The copy other phones keep for a takeover. It leaves out the room ticket:
+// a new host simply asks the server for its own.
+function backupCopy() {
+  const c = clone(host);
+  c.ticket = null;
+  return c;
 }
 
 function hostBroadcast({ backup: withBackup = true, save = true } = {}) {
@@ -763,7 +812,7 @@ function hostBroadcast({ backup: withBackup = true, save = true } = {}) {
   const snap = snapshot();
   if (channel) {
     channel.send({ type: 'broadcast', event: 'state', payload: snap });
-    if (withBackup) channel.send({ type: 'broadcast', event: 'backup', payload: clone(host) });
+    if (withBackup) channel.send({ type: 'broadcast', event: 'backup', payload: backupCopy() });
   }
   applySnapshot(snap);
 }
@@ -1014,6 +1063,7 @@ function hostKick(id) {
 }
 
 function kickedOut() {
+  if (roomCode) store.set(`ft-kicked-${roomCode}`, String(Date.now()));
   leaveRoom();
   toast('The host removed you from the room.', 6000);
 }
@@ -1196,15 +1246,50 @@ function renderQuestion(s) {
   startTimer(s.durationMs);
   markAnswers();
   renderAnswered(s);
+  resendLostAnswer(s);
   $('#q-status').textContent = myAnswer ? 'Locked in. Waiting for the others…' : '';
   $('#btn-host-next').hidden = !isHost;
   $('#btn-host-next').textContent = 'Show answer now';
 }
 
+// Flags are shown from an anonymous blob address, so long-pressing the picture
+// and opening it doesn't reveal the country code in the file name.
+const flagBlobs = new Map();
+function flagBlob(code, width) {
+  const key = `${code}@${width}`;
+  if (!flagBlobs.has(key)) {
+    if (flagBlobs.size > 80) {
+      for (const p of flagBlobs.values()) p.then((u) => URL.revokeObjectURL(u)).catch(() => {});
+      flagBlobs.clear();
+    }
+    flagBlobs.set(key, fetch(flagUrl(code, width))
+      .then((r) => (r.ok ? r.blob() : Promise.reject(new Error('flag'))))
+      .then((b) => URL.createObjectURL(b)));
+  }
+  return flagBlobs.get(key);
+}
+
 function setFlag(img, code, width) {
-  img.src = flagUrl(code, width);
-  img.srcset = `${flagUrl(code, width * 2)} 2x`;
   img.decoding = 'async';
+  img.removeAttribute('srcset');
+  img.removeAttribute('src');
+  img.dataset.flag = code;
+  flagBlob(code, width * 2)
+    .then((u) => { if (img.dataset.flag === code) img.src = u; })
+    .catch(() => {
+      // The flag site didn't allow it: show the picture the normal way.
+      if (img.dataset.flag === code) img.src = flagUrl(code, width * 2);
+    });
+}
+
+// If the host changed mid-question, the new host never got my answer: send it again.
+// (The host ignores duplicates, so an extra send is harmless.)
+function resendLostAnswer(s) {
+  if (isHost || !myAnswer || myAnswer.qIndex !== s.qIndex || myAnswer.choice < 0) return;
+  if (s.players.find((p) => p.id === me.id)?.answered) return;
+  if (Date.now() - lastAnswerResend < 1500) return;
+  lastAnswerResend = Date.now();
+  channel?.send({ type: 'broadcast', event: 'answer', payload: { id: me.id, qIndex: s.qIndex, choice: myAnswer.choice } });
 }
 
 // A name tag per player; it lights up with a ✓ once they've locked in.
