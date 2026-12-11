@@ -899,12 +899,24 @@ async function fetchTextQuestions(s) {
 
 async function generate(topics, s) {
   const ticket = await ensureTicket();
-  const r = await fetch('/api/generate', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    // `avoid` lists the last game's questions so a rematch gets new ones.
-    body: JSON.stringify({ topics, amount: s.amount, difficulty: s.difficulty, ticket, avoid: host.recent || [] }),
-  });
+  // Never leave everyone stuck on the loading screen: give up after 70 s with a clear message.
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 70000);
+  let r;
+  try {
+    r = await fetch('/api/generate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      signal: ctrl.signal,
+      // `avoid` lists the last game's questions so a rematch gets new ones.
+      body: JSON.stringify({ topics, amount: s.amount, difficulty: s.difficulty, ticket, avoid: host.recent || [] }),
+    });
+  } catch {
+    throw new Error('Writing the questions took too long. Press Start again.');
+  } finally {
+    clearTimeout(timer);
+  }
+  if (r.status === 504) throw new Error('Writing the questions took too long. Press Start again, or try fewer questions.');
   const data = await r.json().catch(() => ({}));
   if (!r.ok || !data.questions?.length) throw new Error(data.error || 'Couldn\'t write questions for that topic. Try rewording it.');
   return data.questions;

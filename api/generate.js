@@ -84,16 +84,42 @@ The players have just answered these questions, so write different ones (treat t
 ${avoid.slice(0, 15).map((t) => `- ${t.slice(0, 150)}`).join('\n')}` : ''}`;
 }
 
-async function callGemini(model, key, prompt) {
+// Vercel stops this function at 60 s (see vercel.json). Keep the whole Gemini part well under
+// that, so a slow first model still leaves time for the backup model and a clear error.
+const TOTAL_BUDGET_MS = 52000;
+
+async function callGemini(model, key, prompt, timeoutMs) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-  const r = await fetch(url, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
-    body: JSON.stringify({
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      generationConfig: { responseMimeType: 'application/json', responseSchema: SCHEMA, temperature: 0.8 },
-    }),
-  });
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  let r;
+  try {
+    r = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
+      signal: ctrl.signal,
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig: {
+          responseMimeType: 'application/json',
+          responseSchema: SCHEMA,
+          temperature: 0.8,
+          // Gemini 3 Flash models think a lot by default, which made big topic games
+          // run past the time limit. Trivia doesn't need deep reasoning.
+          thinkingConfig: { thinkingLevel: 'low' },
+        },
+      }),
+    });
+  } catch (err) {
+    if (err.name === 'AbortError') {
+      const e = new Error(`${model} took longer than ${Math.round(timeoutMs / 1000)}s`);
+      e.status = 504;
+      throw e;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
   const data = await r.json().catch(() => ({}));
   if (!r.ok) {
     const e = new Error(data?.error?.message || `Gemini answered ${r.status}`);
@@ -184,10 +210,15 @@ export default async function handler(req, res) {
   const want = Math.min(25, amount + 5);
   const prompt = buildPrompt(topics, want, difficulty, [...avoid]);
   let lastError = null;
+  const startedAt = Date.now();
 
-  for (const model of models) {
+  for (const [i, model] of models.entries()) {
+    const left = TOTAL_BUDGET_MS - (Date.now() - startedAt);
+    if (left < 8000) break;
+    // The first model gets most of the time; whatever is left goes to the next one.
+    const timeoutMs = i < models.length - 1 ? Math.min(left, 32000) : left;
     try {
-      const out = await callGemini(model, key, prompt);
+      const out = await callGemini(model, key, prompt, timeoutMs);
       const items = (out?.questions || []).filter((q) => buildQuestion(q));
       const fresh = items.filter(notIn(avoid));
       const questions = toQuestions(fresh.length >= amount ? fresh : items, topics, amount);
@@ -215,10 +246,12 @@ export default async function handler(req, res) {
       if (err.status === 401 || err.status === 403) break;
     }
   }
-  const status = lastError?.status === 429 ? 429 : 502;
+  const status = lastError?.status === 429 ? 429 : lastError?.status === 504 ? 504 : 502;
   reply(res, status,
     status === 429
       ? 'The free Gemini quota is used up for now. Wait a minute, or pick a preset category.'
-      : 'Could not write questions for that topic. Try rewording it, or pick a preset category.',
+      : status === 504
+        ? 'Gemini is slow right now. Press Start again, or try fewer questions.'
+        : 'Could not write questions for that topic. Try rewording it, or pick a preset category.',
     { detail: String(lastError?.message || '') });
 }
